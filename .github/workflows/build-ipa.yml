@@ -17,18 +17,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ludara" && cd "$RUNNER_TEMP/ludara"
           curl -fL -o source.zip "https://github.com/ludara-emu/Releases/releases/download/e6c44ad/source.zip"
           unzip -q source.zip
-          echo "=== TOP LEVEL ==="
-          ls -la
-          echo "=== DIRECTORIES (depth 2) ==="
-          find . -maxdepth 2 -type d | sort | head -80
-          echo "=== XCODE PROJECTS ==="
+          echo "=== TOP ==="
+          ls -1A
+          echo "=== DIRS depth2 ==="
+          find . -maxdepth 2 -type d | sort | head -60
+          echo "=== XCODEPROJ ==="
           find . -maxdepth 6 -name '*.xcodeproj' -print
-          echo "=== CMAKE / BUILD FILES ==="
-          find . -maxdepth 3 \( -name 'CMakeLists.txt' -o -name 'CMakePresets.json' -o -name '*.sh' -o -name 'README*' \) | sort | head -80
-          echo "=== LudaraCore references ==="
-          grep -R "LudaraCore" -n --exclude-dir=.git . | head -30 || true
-          echo "=== root CMakeLists head ==="
-          if [ -f CMakeLists.txt ]; then head -120 CMakeLists.txt; else echo "no root CMakeLists.txt"; fi
-          echo "=== workflow/docs hints ==="
-          grep -R -i "ios\|iphone\|xcode" -n --include='*.md' --include='CMakeLists.txt' --include='*.cmake' --include='*.yml' . 2>/dev/null | head -80 || true
+          echo "=== BUILD SCRIPTS ==="
+          find . -maxdepth 3 \( -name 'CMakePresets.json' -o -name 'build*.sh' -o -name '*.sh' \) | sort | head -40
+          echo "=== LUDARACORE ==="
+          grep -R "LudaraCore" -n --exclude-dir=.git . | head -20 || true
+          echo "=== EXTERNAL DIRS ==="
+          ls -1A externals 2>/dev/null || true
           exit 1

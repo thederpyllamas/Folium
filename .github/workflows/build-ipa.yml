@@ -1,0 +1,39 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    name: Inspect build inputs
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Inspect Ludara source release
+        run: |
+          mkdir -p "$RUNNER_TEMP/ludara" && cd "$RUNNER_TEMP/ludara"
+          curl -fL -o source.zip "https://github.com/ludara-emu/Releases/releases/download/e6c44ad/source.zip"
+          unzip -q source.zip
+          echo "=== TOP LEVEL ==="
+          ls -la
+          echo "=== DIRECTORIES (depth 2) ==="
+          find . -maxdepth 2 -type d | sort | head -80
+          echo "=== XCODE PROJECTS ==="
+          find . -maxdepth 5 -name '*.xcodeproj' -print
+          echo "=== CMAKE / BUILD FILES ==="
+          find . -maxdepth 3 \( -name 'CMakeLists.txt' -o -name 'CMakePresets.json' -o -name '*.sh' -o -name 'README*' \) | sort | head -80
+          echo "=== LudaraCore references ==="
+          grep -R "LudaraCore" -n --exclude-dir=.git . | head -30 || true
+          echo "=== root CMakeLists head ==="
+          if [ -f CMakeLists.txt ]; then head -100 CMakeLists.txt; else echo "no root CMakeLists.txt"; fi
+          echo "=== workflow/docs hints ==="
+          grep -R -i "ios\|iphone\|xcode" -n --include='*.md' --include='CMakeLists.txt' --include='*.cmake' --include='*.yml' . 2>/dev/null | head -60 || true
+          exit 1

@@ -15,18 +15,12 @@ jobs:
       - name: Inspect Ludara source release
         run: |
           mkdir -p "$RUNNER_TEMP/ludara" && cd "$RUNNER_TEMP/ludara"
-          curl -fL -o source.zip "https://github.com/ludara-emu/Releases/releases/download/e6c44ad/source.zip"
+          curl -fsSL -o source.zip "https://github.com/ludara-emu/Releases/releases/download/e6c44ad/source.zip"
           unzip -q source.zip
-          echo "=== TOP ==="
-          ls -1A
-          echo "=== DIRS depth2 ==="
-          find . -maxdepth 2 -type d | sort | head -60
-          echo "=== XCODEPROJ ==="
-          find . -maxdepth 6 -name '*.xcodeproj' -print
-          echo "=== BUILD SCRIPTS ==="
-          find . -maxdepth 3 \( -name 'CMakePresets.json' -o -name 'build*.sh' -o -name '*.sh' \) | sort | head -40
-          echo "=== LUDARACORE ==="
-          grep -R "LudaraCore" -n --exclude-dir=.git . | head -20 || true
-          echo "=== EXTERNAL DIRS ==="
-          ls -1A externals 2>/dev/null || true
+          echo "TOP: $(ls -1A | tr '\n' ' ')"
+          echo "XCODEPROJ: $(find . -maxdepth 6 -name '*.xcodeproj' -print | tr '\n' ' ')"
+          echo "SCRIPTS: $(find . -maxdepth 3 -name '*.sh' -o -maxdepth 3 -name 'CMakePresets.json' | tr '\n' ' ')"
+          echo "LUDARA_LINES: $(grep -R 'Ludara' -n --include='CMakeLists.txt' --include='*.cmake' . | head -12 | tr '\n' ' ')"
+          echo "IOS_CMAKE: $(grep -R -i 'IOS' -n CMakeLists.txt | head -12 | tr '\n' ' ')"
+          echo "TOP_FILES: $(find . -maxdepth 1 -type f | tr '\n' ' ')"
           exit 1

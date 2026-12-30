@@ -7,20 +7,236 @@ on:
       - '.github/workflows/build-ipa.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  inspect:
-    name: Inspect build inputs
-    runs-on: ubuntu-24.04
+  build:
+    name: Build sideloadable JIT IPA
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      # Last revision that builds without the private ludara-emu/Ludara checkout
+      # (7f08a5c and later reference externals/Ludara and externals/PPSSPP).
+      FOLIUM_COMMIT: aa9cbec666d6708fc1802c86e22e9b9a67827fb9
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
-      - name: Inspect Ludara source release
+      - name: Check out Folium
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FOLIUM_COMMIT }}
+          fetch-depth: 1
+          submodules: false
+
+      - name: Check out submodules
+        shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/ludara" && cd "$RUNNER_TEMP/ludara"
-          curl -fsSL -o source.zip "https://github.com/ludara-emu/Releases/releases/download/e6c44ad/source.zip"
-          unzip -q source.zip
-          echo "TOP: $(ls -1A | tr '\n' ' ')"
-          echo "XCODEPROJ: $(find . -maxdepth 6 -name '*.xcodeproj' -print | tr '\n' ' ')"
-          echo "SCRIPTS: $(find . -maxdepth 3 -name '*.sh' -o -maxdepth 3 -name 'CMakePresets.json' | tr '\n' ' ')"
-          echo "LUDARA_LINES: $(grep -R 'Ludara' -n --include='CMakeLists.txt' --include='*.cmake' . | head -12 | tr '\n' ' ')"
-          echo "IOS_CMAKE: $(grep -R -i 'IOS' -n CMakeLists.txt | head -12 | tr '\n' ' ')"
-          echo "TOP_FILES: $(find . -maxdepth 1 -type f | tr '\n' ' ')"
-          exit 1
+          set -euo pipefail
+          git submodule update --init -- Cherry Cytrus Durian Grape Kiwi Lychee Mandarine Mango Plum Tomato externals/Vion
+          git -C externals/Vion submodule update --init --recursive
+
+      - name: Check out SharedDependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/folium-app/SharedDependencies.git "$GITHUB_WORKSPACE/../SharedDependencies"
+
+      - name: Cache Vion build
+        uses: actions/cache@v4
+        with:
+          path: externals/Vion/build
+          key: vion-${{ runner.os }}-${{ env.FOLIUM_COMMIT }}-v1
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: swiftpm-${{ runner.os }}-${{ env.FOLIUM_COMMIT }}-v1
+
+      - name: Build Vion bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S externals/Vion -B externals/Vion/build -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_LTO=NEVER \
+            -DVION_SDL3_XCFRAMEWORK="$PWD/Dependencies/SDL3.xcframework" \
+            -DVION_FFMPEG_DIR="$PWD/Dependencies/FFmpeg" \
+            -DFORCE_BUILD_OPENSSL_MAC=ON \
+            -DVITA3K_FORCE_CUSTOM_BOOST=ON
+          if ! cmake --build externals/Vion/build --config Release --target VionBridge --parallel "$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/vion-build.log" 2>&1; then
+            echo "== Vion build failed =="
+            grep -n -E "error:|fatal error|FAILED|The following build commands failed" "$RUNNER_TEMP/vion-build.log" | tail -n 80 || true
+            tail -n 200 "$RUNNER_TEMP/vion-build.log"
+            exit 1
+          fi
+          test -f externals/Vion/build/VionBridge/iphoneos/lib/libVionBridge.a
+          test -d externals/Vion/build/Vita3K.xcodeproj
+
+      - name: Stage Vulkan SDK headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vulkan"
+          cd "$RUNNER_TEMP/vulkan"
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/Vulkan-Headers.git
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/glslang.git
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Headers.git
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Tools.git
+          git clone --depth 1 --branch v3.3.0 https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+          INC="$HOME/VulkanSDK/1.4.363.0/macOS/include"
+          rm -rf "$INC"
+          mkdir -p "$INC/glslang" "$INC/vma"
+          cp -R Vulkan-Headers/include/. "$INC/"
+          cp -R glslang/glslang/. "$INC/glslang/"
+          cp -R glslang/SPIRV "$INC/glslang/SPIRV"
+          cp -R SPIRV-Headers/include/. "$INC/"
+          cp -R SPIRV-Tools/include/. "$INC/"
+          cp VulkanMemoryAllocator/include/vk_mem_alloc.h "$INC/vma/vk_mem_alloc.h"
+          test -f "$INC/vulkan/vulkan.hpp"
+          test -f "$INC/glslang/Public/ShaderLang.h"
+          test -f "$INC/glslang/SPIRV/GlslangToSpv.h"
+          test -f "$INC/vma/vk_mem_alloc.h"
+          test -f "$INC/spirv/unified1/spirv.hpp11"
+          test -f "$INC/spirv-tools/libspirv.h"
+
+      - name: Resolve Swift packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Folium.xcodeproj \
+            -scheme Folium \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
+      - name: Archive Folium
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! xcodebuild archive \
+            -project Folium.xcodeproj \
+            -scheme Folium \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/Folium.xcarchive" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            -disableAutomaticPackageResolution \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            > build/xcodebuild.log 2>&1; then
+            echo "== Archive failed =="
+            grep -n -E "error:|fatal error|FAILED|The following build commands failed" build/xcodebuild.log | tail -n 100 || true
+            tail -n 250 build/xcodebuild.log
+            exit 1
+          fi
+          test -d build/Folium.xcarchive/Products/Applications/Folium.app
+
+      - name: Sign and package IPA
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/Folium.xcarchive/Products/Applications/Folium.app"
+          echo "== App bundle =="
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+          echo "== Frameworks =="
+          ls -la "$APP/Frameworks" || true
+
+          ENT="$RUNNER_TEMP/Folium-JIT.entitlements"
+          cat > "$ENT" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>get-task-allow</key>
+          	<true/>
+          	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+          	<true/>
+          	<key>com.apple.developer.kernel.increased-memory-limit</key>
+          	<true/>
+          	<key>com.apple.developer.sustained-execution</key>
+          	<true/>
+          </dict>
+          </plist>
+          PLIST
+
+          DIST="$GITHUB_WORKSPACE/build/dist"
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload "$DIST"
+          cp -R "$APP" build/ipa/Payload/
+          APP="build/ipa/Payload/Folium.app"
+
+          # Ad-hoc sign embedded frameworks, dylibs and other Mach-O files first.
+          while IFS= read -r -d '' fw; do
+            codesign --force --sign - "$fw"
+          done < <(find "$APP" -type d -name '*.framework' -prune -print0)
+          while IFS= read -r -d '' f; do
+            if file "$f" | grep -q 'Mach-O'; then
+              codesign --force --sign - "$f"
+            fi
+          done < <(find "$APP" \( -type d -name '*.framework' -prune \) -o -type f -print0)
+
+          # Sign the app itself with get-task-allow so StikDebug can attach and enable JIT.
+          codesign --force --sign - --entitlements "$ENT" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -d --entitlements :- "$APP" 2>/dev/null | tee build/entitlements.txt
+          grep -q 'get-task-allow' build/entitlements.txt
+
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+          IPA_NAME="Folium-${VERSION}-${BUILD}-JIT.ipa"
+          (cd build/ipa && zip -qry "$DIST/$IPA_NAME" Payload)
+          test -s "$DIST/$IPA_NAME"
+          echo "IPA: $DIST/$IPA_NAME ($(du -h "$DIST/$IPA_NAME" | cut -f1))"
+
+          {
+            echo "ipa_path=$DIST/$IPA_NAME"
+            echo "ipa_name=$IPA_NAME"
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+            echo "tag=folium-jit-ipa-${GITHUB_RUN_NUMBER}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/xcodebuild.log
+            ${{ runner.temp }}/vion-build.log
+          if-no-files-found: ignore
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Folium-JIT-IPA
+          path: ${{ steps.package.outputs.ipa_path }}
+          if-no-files-found: error
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: Folium ${{ steps.package.outputs.version }} (${{ steps.package.outputs.build }}) sideload JIT IPA
+          body: |
+            Folium sideload IPA built from commit `aa9cbec666d6708fc1802c86e22e9b9a67827fb9` (the last revision that builds without the private `ludara-emu/Ludara` dependency). Ad-hoc signed with `get-task-allow` so StikDebug can attach and enable JIT on non-jailbroken devices.
+          files: ${{ steps.package.outputs.ipa_path }}
+          fail_on_unmatched_files: true
